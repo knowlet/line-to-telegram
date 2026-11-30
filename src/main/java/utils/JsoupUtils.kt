@@ -17,9 +17,13 @@ object JsoupUtils {
         val imageElements = arrayListOf<Element>()
         imageList.forEach { imageElements.add(it.select("span.mdCMN09Image").first()) }
 
-        // For each span element get style attr and a clear url from it
+        // For each span element get style attr and a clear url from it.
+        // A background-image without url() is a missing image and is omitted.
         val imageUrls = arrayListOf<String>()
-        imageElements.forEach { imageUrls.add(getUrlFromStyle(it.attr("style"))) }
+        imageElements.forEach {
+            val url = getUrlFromStyle(it.attr("style"))
+            if (url != null) imageUrls.add(url)
+        }
 
         return imageUrls.toTypedArray()
     }
@@ -30,10 +34,12 @@ object JsoupUtils {
         return imageList.select("ul.mdCMN09Ul").first().select("li.mdCMN09Li")
     }
 
-    // Read the url() argument from background-image, then keep optional image-parameter removal.
+    // Read the winning background-image url(), then keep optional image-parameter removal.
     // CSS whitespace is only space, tab, LF, CR, and FF; Unicode trim would also strip U+00A0.
-    private fun getUrlFromStyle(style: String): String {
-        val cssUrl = trimCssWhitespace(urlArgument(style))
+    // Null means the style declares background-image without a url().
+    private fun getUrlFromStyle(style: String): String? {
+        val argument = backgroundImageArgument(style) ?: return null
+        val cssUrl = trimCssWhitespace(argument)
         val urlWithArgs = if (cssUrl.startsWith("\"")) cssUrl.removeSurrounding("\"")
             else cssUrl.removeSurrounding("'")
         return urlWithArgs.substringBeforeLast(";")
@@ -42,30 +48,48 @@ object JsoupUtils {
     private fun trimCssWhitespace(value: String) =
             value.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' || it == '\u000C' }
 
-    private fun urlArgument(style: String): String {
-        val valueStart = backgroundImageValueStart(style)
-        if (valueStart >= 0) {
-            val token = indexOfUrlFunction(style, valueStart, declarationValueEnd(style, valueStart))
+    private class ImageDeclaration(val important: Boolean, val urlInterior: String?)
+
+    // Later background-image wins. !important beats normal priority.
+    // Whole-style url() is only used when background-image is absent.
+    private fun backgroundImageArgument(style: String): String? {
+        val declarations = backgroundImageDeclarations(style)
+        if (declarations.isEmpty()) {
+            val token = indexOfUrlFunction(style, 0, style.length)
             if (token >= 0) return readUrlInterior(style, token + 4)
+            return style.substring(style.indexOf('(') + 1, style.indexOf(')'))
         }
-        val token = indexOfUrlFunction(style, 0, style.length)
-        if (token >= 0) return readUrlInterior(style, token + 4)
-        return style.substring(style.indexOf('(') + 1, style.indexOf(')'))
+        var useImportant = false
+        for (declaration in declarations) {
+            if (declaration.important) useImportant = true
+        }
+        var winner: ImageDeclaration? = null
+        for (declaration in declarations) {
+            if (declaration.important == useImportant) winner = declaration
+        }
+        return winner!!.urlInterior
     }
 
-    // Declaration starts at the beginning of the style or after ';' outside quotes and functions.
-    private fun backgroundImageValueStart(style: String): Int {
+    // Declarations start at the beginning of the style or after ';' outside quotes, comments, and functions.
+    private fun backgroundImageDeclarations(style: String): List<ImageDeclaration> {
+        val found = arrayListOf<ImageDeclaration>()
         val name = "background-image"
         var quote: Char? = null
         var depth = 0
         var i = 0
+        var atDeclaration = true
         while (i < style.length) {
-            val c = style[i]
             if (quote != null) {
-                if (c == quote) quote = null
+                if (style[i] == quote) quote = null
                 i++
                 continue
             }
+            val comment = commentEnd(style, i, style.length)
+            if (comment >= 0) {
+                i = comment
+                continue
+            }
+            val c = style[i]
             if (c == '"' || c == '\'') {
                 quote = c
                 i++
@@ -81,18 +105,56 @@ object JsoupUtils {
                 i++
                 continue
             }
-            if (depth == 0 && (i == 0 || style[i - 1] == ';')) {
-                var nameAt = i
-                while (nameAt < style.length && isCssWhitespace(style[nameAt])) nameAt++
-                val afterName = nameAt + name.length
-                if (style.regionMatches(nameAt, name, 0, name.length, true)
-                        && (afterName >= style.length || isCssWhitespace(style[afterName]) || style[afterName] == ':')) {
-                    var colon = afterName
-                    while (colon < style.length && isCssWhitespace(style[colon])) colon++
-                    if (colon < style.length && style[colon] == ':') return colon + 1
+            if (depth == 0 && c == ';') {
+                atDeclaration = true
+                i++
+                continue
+            }
+            if (depth == 0 && atDeclaration) {
+                if (isCssWhitespace(c)) {
+                    i++
+                    continue
                 }
+                val afterName = i + name.length
+                if (style.regionMatches(i, name, 0, name.length, true) && isPropertyBoundary(style, afterName)) {
+                    val colon = colonAfterName(style, afterName)
+                    if (colon >= 0) {
+                        val valueStart = colon + 1
+                        val valueEnd = declarationValueEnd(style, valueStart)
+                        val token = indexOfUrlFunction(style, valueStart, valueEnd)
+                        val interior = if (token >= 0) readUrlInterior(style, token + 4) else null
+                        found.add(ImageDeclaration(hasImportant(style, valueStart, valueEnd), interior))
+                        i = valueEnd
+                        continue
+                    }
+                }
+                atDeclaration = false
             }
             i++
+        }
+        return found
+    }
+
+    private fun isPropertyBoundary(style: String, afterName: Int): Boolean {
+        if (afterName >= style.length) return true
+        val c = style[afterName]
+        if (c == ':' || isCssWhitespace(c)) return true
+        return c == '/' && afterName + 1 < style.length && style[afterName + 1] == '*'
+    }
+
+    private fun colonAfterName(style: String, start: Int): Int {
+        var i = start
+        while (i < style.length) {
+            val comment = commentEnd(style, i, style.length)
+            if (comment >= 0) {
+                i = comment
+                continue
+            }
+            if (isCssWhitespace(style[i])) {
+                i++
+                continue
+            }
+            return if (style[i] == ':') i else -1
         }
         return -1
     }
@@ -102,30 +164,101 @@ object JsoupUtils {
         var depth = 0
         var i = valueStart
         while (i < style.length) {
-            val c = style[i]
             if (quote != null) {
-                if (c == quote) quote = null
-            } else when (c) {
-                '"', '\'' -> quote = c
-                '(' -> depth++
-                ')' -> if (depth > 0) depth--
-                ';' -> if (depth == 0) return i
+                if (style[i] == quote) quote = null
+                i++
+                continue
+            }
+            val comment = commentEnd(style, i, style.length)
+            if (comment >= 0) {
+                i = comment
+                continue
+            }
+            val c = style[i]
+            if (c == '"' || c == '\'') {
+                quote = c
+            } else if (c == '(') {
+                depth++
+            } else if (c == ')') {
+                if (depth > 0) depth--
+            } else if (c == ';' && depth == 0) {
+                return i
             }
             i++
         }
         return style.length
     }
 
+    private fun hasImportant(style: String, start: Int, end: Int): Boolean {
+        var quote: Char? = null
+        var depth = 0
+        var i = start
+        while (i < end) {
+            if (quote != null) {
+                if (style[i] == quote) quote = null
+                i++
+                continue
+            }
+            val comment = commentEnd(style, i, end)
+            if (comment >= 0) {
+                i = comment
+                continue
+            }
+            val c = style[i]
+            if (c == '"' || c == '\'') {
+                quote = c
+                i++
+                continue
+            }
+            if (c == '(') {
+                depth++
+                i++
+                continue
+            }
+            if (c == ')') {
+                if (depth > 0) depth--
+                i++
+                continue
+            }
+            if (depth == 0 && c == '!' && isImportantKeyword(style, i + 1, end)) return true
+            i++
+        }
+        return false
+    }
+
+    private fun isImportantKeyword(style: String, start: Int, end: Int): Boolean {
+        var i = start
+        while (i < end) {
+            val comment = commentEnd(style, i, end)
+            if (comment >= 0) {
+                i = comment
+                continue
+            }
+            if (!isCssWhitespace(style[i])) break
+            i++
+        }
+        val word = "important"
+        if (i + word.length > end || !style.regionMatches(i, word, 0, word.length, true)) return false
+        val after = i + word.length
+        return after >= end || !isIdentChar(style[after])
+    }
+
+    // Index of the first url() outside quotes and CSS comments. -1 when absent.
     private fun indexOfUrlFunction(style: String, start: Int, end: Int): Int {
         var quote: Char? = null
         var i = start
         while (i < end) {
-            val c = style[i]
             if (quote != null) {
-                if (c == quote) quote = null
+                if (style[i] == quote) quote = null
                 i++
                 continue
             }
+            val comment = commentEnd(style, i, end)
+            if (comment >= 0) {
+                i = comment
+                continue
+            }
+            val c = style[i]
             if (c == '"' || c == '\'') {
                 quote = c
                 i++
@@ -138,6 +271,18 @@ object JsoupUtils {
             i++
         }
         return -1
+    }
+
+    // Index after a /* */ comment starting at i, or -1 when i is not a comment.
+    // An unclosed comment consumes through end. Comments are not recognized inside quotes.
+    private fun commentEnd(style: String, i: Int, end: Int): Int {
+        if (i + 1 >= end || style[i] != '/' || style[i + 1] != '*') return -1
+        var j = i + 2
+        while (j + 1 < end) {
+            if (style[j] == '*' && style[j + 1] == '/') return j + 2
+            j++
+        }
+        return end
     }
 
     // Quoted arguments keep ')' and ';'; unquoted arguments stop at the closing ')'.

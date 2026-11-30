@@ -79,4 +79,47 @@ public class JsoupUtilsTest {
         assertArrayEquals(new String[]{url}, imageLinks(
                 "background-image: url(\t\r\n\f " + url + " \f\n\r\t);"));
     }
+
+    @Test public void ignoresUrlFunctionInsideCssComment() {
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "background-image: /* url(old.png) */ url(new.png)"));
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "background-image: /* url(old.png); */ url(new.png)"));
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "/* background-image: url(old.png) */ background-image: url(new.png)"));
+        assertArrayEquals(new String[]{"https://example.test/sticker/123/*x*/a.png"}, imageLinks(
+                "background-image: url(\"https://example.test/sticker/123/*x*/a.png\")"));
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "content: \"/* background-image: url(old.png); */\"; background-image: url(new.png)"));
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "background-image: url(old.png); /* background-image: url(mid.png); */ background-image: url(new.png)"));
+    }
+
+    @Test public void skipsBackgroundImageWithoutUrl() {
+        assertArrayEquals(new String[0], imageLinks(
+                "background-image: none; cursor: url(pointer.cur), auto"));
+        String[] links = imageLinks(
+                "background-image: none; cursor: url(pointer.cur), auto",
+                "background-image: url(" + URL + ")");
+        assertArrayEquals(new String[]{URL}, links);
+        assertEquals("123", new Sticker(links[0]).getName());
+        assertArrayEquals(new String[]{"pointer.cur"}, imageLinks("cursor: url(pointer.cur), auto"));
+    }
+
+    @Test public void usesLastBackgroundImageAtWinningPriority() {
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "background-image: url(old.png); background-image: url(new.png)"));
+        assertArrayEquals(new String[]{"important.png"}, imageLinks(
+                "background-image: url(important.png) !important; background-image: url(later.png)"));
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "background-image: url(old.png); background-image: url(new.png) !important"));
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "background-image: url(old.png) !important; background-image: url(new.png) !important"));
+        assertArrayEquals(new String[0], imageLinks(
+                "background-image: none !important; background-image: url(new.png)"));
+        assertArrayEquals(new String[0], imageLinks(
+                "background-image: url(old.png); background-image: none"));
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "background-image: url(old.png) /* !important */; background-image: url(new.png)"));
+    }
 }
