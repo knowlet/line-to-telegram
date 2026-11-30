@@ -142,4 +142,42 @@ public class JsoupUtilsTest {
         assertArrayEquals(new String[]{"important.png"}, imageLinks(
                 "background-image: url(important.png) !important /* kept */; background-image: url(later.png)"));
     }
+
+    @Test public void omitsWinningEmptyUrl() {
+        String[] links = imageLinks(
+                "background-image: url(" + URL + ";compress=true); background-image: url('')",
+                "background-image: url(" + URL + ")");
+        assertArrayEquals(new String[]{URL}, links);
+        assertEquals("123", new Sticker(links[0]).getName());
+    }
+
+    @Test public void doesNotReviveRejectedBackgroundImage() {
+        String[] links = imageLinks(
+                "background-image: url(bad.png) !important extra",
+                "background-image: url(" + URL + ")");
+        assertArrayEquals(new String[]{URL}, links);
+        assertEquals("123", new Sticker(links[0]).getName());
+        assertArrayEquals(new String[0], imageLinks(
+                "background-image:; cursor: url(pointer.cur), auto"));
+    }
+
+    @Test public void readsUnquotedUrlBeforeCssComment() {
+        String[] links = imageLinks(
+                "cursor: url(icons/*.cur), auto; background-image: url(" + URL + ")");
+        assertArrayEquals(new String[]{URL}, links);
+        assertEquals("123", new Sticker(links[0]).getName());
+        assertArrayEquals(new String[]{"new.png"}, imageLinks(
+                "background-image: url(icons/*.cur); background-image: url(new.png)"));
+        assertArrayEquals(new String[]{"icons/*.cur"}, imageLinks(
+                "background-image: url(icons/*.cur) !important; background-image: url(later.png)"));
+    }
+
+    @Test public void keepsImageWhenLaterValueIsBlankOrNested() {
+        assertArrayEquals(new String[]{"good.png"}, imageLinks(
+                "background-image: url(good.png); background-image: /* empty */ !important"));
+        assertArrayEquals(new String[]{"good.png"}, imageLinks(
+                "background-image: url(good.png); --theme: {color: red; background-image: none;}"));
+        assertArrayEquals(new String[]{"good.png"}, imageLinks(
+                "background-image: url(good.png); --list: [red; background-image: none]"));
+    }
 }

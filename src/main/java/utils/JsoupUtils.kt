@@ -18,7 +18,7 @@ object JsoupUtils {
         imageList.forEach { imageElements.add(it.select("span.mdCMN09Image").first()) }
 
         // For each span element get style attr and a clear url from it.
-        // A background-image without url() is a missing image and is omitted.
+        // A missing or empty winning url is omitted.
         val imageUrls = arrayListOf<String>()
         imageElements.forEach {
             val url = getUrlFromStyle(it.attr("style"))
@@ -36,13 +36,15 @@ object JsoupUtils {
 
     // Read the winning background-image url(), then keep optional image-parameter removal.
     // CSS whitespace is only space, tab, LF, CR, and FF; Unicode trim would also strip U+00A0.
-    // Null means this style has no usable url(), so the span is omitted.
+    // Null means this style has no usable url(), including one empty after quotes and parameters.
     private fun getUrlFromStyle(style: String): String? {
         val argument = backgroundImageArgument(style) ?: return null
         val cssUrl = trimCssWhitespace(argument)
         val urlWithArgs = if (cssUrl.startsWith("\"")) cssUrl.removeSurrounding("\"")
             else cssUrl.removeSurrounding("'")
-        return urlWithArgs.substringBeforeLast(";")
+        val url = urlWithArgs.substringBeforeLast(";")
+        if (url.length == 0) return null
+        return url
     }
 
     private fun trimCssWhitespace(value: String) =
@@ -50,43 +52,48 @@ object JsoupUtils {
 
     private class ImageDeclaration(val important: Boolean, val urlInterior: String?)
 
+    private class DeclarationScan(val declarations: List<ImageDeclaration>, val sawProperty: Boolean)
+
     // Later applicable background-image wins. !important beats normal priority.
-    // A url() elsewhere in the style is used only when background-image is absent.
+    // A url() elsewhere in the style is used only when no background-image declaration was seen.
     private fun backgroundImageArgument(style: String): String? {
-        val declarations = backgroundImageDeclarations(style)
-        if (declarations.isEmpty()) {
+        val scan = backgroundImageDeclarations(style)
+        if (!scan.sawProperty) {
             val token = indexOfUrlFunction(style, 0, style.length)
             if (token >= 0) return readUrlInterior(style, token + 4)
             return null
         }
+        if (scan.declarations.isEmpty()) return null
         var useImportant = false
-        for (declaration in declarations) {
+        for (declaration in scan.declarations) {
             if (declaration.important) useImportant = true
         }
         var winner: ImageDeclaration? = null
-        for (declaration in declarations) {
+        for (declaration in scan.declarations) {
             if (declaration.important == useImportant) winner = declaration
         }
         return winner!!.urlInterior
     }
 
-    // Declarations start at the beginning of the style or after ';' outside quotes, comments, and functions.
-    private fun backgroundImageDeclarations(style: String): List<ImageDeclaration> {
+    // Declarations start at the beginning of the style or after ';' outside quotes, comments,
+    // unquoted url() tokens, and (){}[] nesting.
+    private fun backgroundImageDeclarations(style: String): DeclarationScan {
         val found = arrayListOf<ImageDeclaration>()
         val name = "background-image"
         var quote: Char? = null
         var depth = 0
         var i = 0
         var atDeclaration = true
+        var sawProperty = false
         while (i < style.length) {
             if (quote != null) {
                 if (style[i] == quote) quote = null
                 i++
                 continue
             }
-            val comment = commentEnd(style, i, style.length)
-            if (comment >= 0) {
-                i = comment
+            val skipped = skipUrlOrComment(style, i, style.length)
+            if (skipped >= 0) {
+                i = skipped
                 continue
             }
             val c = style[i]
@@ -95,12 +102,12 @@ object JsoupUtils {
                 i++
                 continue
             }
-            if (c == '(') {
+            if (isNestingOpen(c)) {
                 depth++
                 i++
                 continue
             }
-            if (c == ')') {
+            if (isNestingClose(c)) {
                 if (depth > 0) depth--
                 i++
                 continue
@@ -121,6 +128,7 @@ object JsoupUtils {
                     if (colon >= 0) {
                         val valueStart = colon + 1
                         val valueEnd = declarationValueEnd(style, valueStart)
+                        sawProperty = true
                         val declaration = imageDeclaration(style, valueStart, valueEnd)
                         if (declaration != null) found.add(declaration)
                         i = valueEnd
@@ -131,7 +139,7 @@ object JsoupUtils {
             }
             i++
         }
-        return found
+        return DeclarationScan(found, sawProperty)
     }
 
     private fun isPropertyBoundary(style: String, afterName: Int): Boolean {
@@ -168,17 +176,17 @@ object JsoupUtils {
                 i++
                 continue
             }
-            val comment = commentEnd(style, i, style.length)
-            if (comment >= 0) {
-                i = comment
+            val skipped = skipUrlOrComment(style, i, style.length)
+            if (skipped >= 0) {
+                i = skipped
                 continue
             }
             val c = style[i]
             if (c == '"' || c == '\'') {
                 quote = c
-            } else if (c == '(') {
+            } else if (isNestingOpen(c)) {
                 depth++
-            } else if (c == ')') {
+            } else if (isNestingClose(c)) {
                 if (depth > 0) depth--
             } else if (c == ';' && depth == 0) {
                 return i
@@ -189,17 +197,21 @@ object JsoupUtils {
     }
 
     // Empty and comment-only values, and !important followed by other tokens, do not enter the cascade.
+    // A trailing !important is not value content, so /* empty */ !important stays blank.
     private fun imageDeclaration(style: String, valueStart: Int, valueEnd: Int): ImageDeclaration? {
-        if (isBlankValue(style, valueStart, valueEnd)) return null
-        val important = importantFlag(style, valueStart, valueEnd) ?: return null
+        val priority = splitPriority(style, valueStart, valueEnd) ?: return null
+        if (isBlankValue(style, valueStart, priority.contentEnd)) return null
         val token = indexOfUrlFunction(style, valueStart, valueEnd)
         val interior = if (token >= 0) readUrlInterior(style, token + 4) else null
-        return ImageDeclaration(important, interior)
+        return ImageDeclaration(priority.important, interior)
     }
+
+    private class PrioritySplit(val important: Boolean, val contentEnd: Int)
 
     private fun isBlankValue(style: String, start: Int, end: Int): Boolean {
         var i = start
         while (i < end) {
+            if (urlTokenEnd(style, i, end) >= 0) return false
             val comment = commentEnd(style, i, end)
             if (comment >= 0) {
                 i = comment
@@ -211,8 +223,9 @@ object JsoupUtils {
         return true
     }
 
-    // True for a well-formed !important, false when absent, null when other tokens follow it.
-    private fun importantFlag(style: String, start: Int, end: Int): Boolean? {
+    // Important when !important is well-formed. Null when other tokens follow it.
+    // contentEnd is the '!' or the value end when the marker is absent.
+    private fun splitPriority(style: String, start: Int, end: Int): PrioritySplit? {
         var quote: Char? = null
         var depth = 0
         var i = start
@@ -222,9 +235,9 @@ object JsoupUtils {
                 i++
                 continue
             }
-            val comment = commentEnd(style, i, end)
-            if (comment >= 0) {
-                i = comment
+            val skipped = skipUrlOrComment(style, i, end)
+            if (skipped >= 0) {
+                i = skipped
                 continue
             }
             val c = style[i]
@@ -233,12 +246,12 @@ object JsoupUtils {
                 i++
                 continue
             }
-            if (c == '(') {
+            if (isNestingOpen(c)) {
                 depth++
                 i++
                 continue
             }
-            if (c == ')') {
+            if (isNestingClose(c)) {
                 if (depth > 0) depth--
                 i++
                 continue
@@ -247,12 +260,12 @@ object JsoupUtils {
                 val after = importantKeywordEnd(style, i + 1, end)
                 if (after >= 0) {
                     if (!isBlankValue(style, after, end)) return null
-                    return true
+                    return PrioritySplit(true, i)
                 }
             }
             i++
         }
-        return false
+        return PrioritySplit(false, end)
     }
 
     private fun importantKeywordEnd(style: String, start: Int, end: Int): Int {
@@ -272,6 +285,37 @@ object JsoupUtils {
         if (after < end && isIdentChar(style[after])) return -1
         return after
     }
+
+    // Index after an unquoted url() starting at i, or -1 when i is not that token.
+    // The argument is one unit, so /* inside it is not a comment and ; inside it is not a boundary.
+    private fun urlTokenEnd(style: String, i: Int, end: Int): Int {
+        if (i + 4 > end || !style.regionMatches(i, "url(", 0, 4, true)) return -1
+        if (i > 0 && isIdentChar(style[i - 1])) return -1
+        var quote: Char? = null
+        var j = i + 4
+        while (j < end) {
+            val c = style[j]
+            if (quote != null) {
+                if (c == quote) quote = null
+            } else if (c == '"' || c == '\'') {
+                quote = c
+            } else if (c == ')') {
+                return j + 1
+            }
+            j++
+        }
+        return end
+    }
+
+    private fun skipUrlOrComment(style: String, i: Int, end: Int): Int {
+        val urlEnd = urlTokenEnd(style, i, end)
+        if (urlEnd >= 0) return urlEnd
+        return commentEnd(style, i, end)
+    }
+
+    private fun isNestingOpen(c: Char) = c == '(' || c == '{' || c == '['
+
+    private fun isNestingClose(c: Char) = c == ')' || c == '}' || c == ']'
 
     // Index of the first url() outside quotes and CSS comments. -1 when absent.
     private fun indexOfUrlFunction(style: String, start: Int, end: Int): Int {
