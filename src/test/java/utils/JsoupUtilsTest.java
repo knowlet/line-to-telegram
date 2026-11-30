@@ -122,4 +122,24 @@ public class JsoupUtilsTest {
         assertArrayEquals(new String[]{"new.png"}, imageLinks(
                 "background-image: url(old.png) /* !important */; background-image: url(new.png)"));
     }
+
+    @Test public void skipsStylesWithoutAnActiveUrl() {
+        String[] links = imageLinks(
+                "/* background-image: url(old.png) */",
+                "color: red",
+                "background-image: url(" + URL + ")");
+        assertArrayEquals(new String[]{URL}, links);
+        assertEquals("123", new Sticker(links[0]).getName());
+    }
+
+    @Test public void ignoresEmptyAndMalformedBackgroundImageDeclarations() {
+        assertArrayEquals(new String[]{"good.png"}, imageLinks(
+                "background-image: url(good.png); background-image:"));
+        assertArrayEquals(new String[]{"good.png"}, imageLinks(
+                "background-image: url(good.png); background-image: /* url(old.png) */"));
+        assertArrayEquals(new String[]{"good.png"}, imageLinks(
+                "background-image: url(good.png); background-image: url(old.png) !important extra"));
+        assertArrayEquals(new String[]{"important.png"}, imageLinks(
+                "background-image: url(important.png) !important /* kept */; background-image: url(later.png)"));
+    }
 }

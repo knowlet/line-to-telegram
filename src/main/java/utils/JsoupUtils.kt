@@ -36,7 +36,7 @@ object JsoupUtils {
 
     // Read the winning background-image url(), then keep optional image-parameter removal.
     // CSS whitespace is only space, tab, LF, CR, and FF; Unicode trim would also strip U+00A0.
-    // Null means the style declares background-image without a url().
+    // Null means this style has no usable url(), so the span is omitted.
     private fun getUrlFromStyle(style: String): String? {
         val argument = backgroundImageArgument(style) ?: return null
         val cssUrl = trimCssWhitespace(argument)
@@ -50,14 +50,14 @@ object JsoupUtils {
 
     private class ImageDeclaration(val important: Boolean, val urlInterior: String?)
 
-    // Later background-image wins. !important beats normal priority.
-    // Whole-style url() is only used when background-image is absent.
+    // Later applicable background-image wins. !important beats normal priority.
+    // A url() elsewhere in the style is used only when background-image is absent.
     private fun backgroundImageArgument(style: String): String? {
         val declarations = backgroundImageDeclarations(style)
         if (declarations.isEmpty()) {
             val token = indexOfUrlFunction(style, 0, style.length)
             if (token >= 0) return readUrlInterior(style, token + 4)
-            return style.substring(style.indexOf('(') + 1, style.indexOf(')'))
+            return null
         }
         var useImportant = false
         for (declaration in declarations) {
@@ -121,9 +121,8 @@ object JsoupUtils {
                     if (colon >= 0) {
                         val valueStart = colon + 1
                         val valueEnd = declarationValueEnd(style, valueStart)
-                        val token = indexOfUrlFunction(style, valueStart, valueEnd)
-                        val interior = if (token >= 0) readUrlInterior(style, token + 4) else null
-                        found.add(ImageDeclaration(hasImportant(style, valueStart, valueEnd), interior))
+                        val declaration = imageDeclaration(style, valueStart, valueEnd)
+                        if (declaration != null) found.add(declaration)
                         i = valueEnd
                         continue
                     }
@@ -189,7 +188,31 @@ object JsoupUtils {
         return style.length
     }
 
-    private fun hasImportant(style: String, start: Int, end: Int): Boolean {
+    // Empty and comment-only values, and !important followed by other tokens, do not enter the cascade.
+    private fun imageDeclaration(style: String, valueStart: Int, valueEnd: Int): ImageDeclaration? {
+        if (isBlankValue(style, valueStart, valueEnd)) return null
+        val important = importantFlag(style, valueStart, valueEnd) ?: return null
+        val token = indexOfUrlFunction(style, valueStart, valueEnd)
+        val interior = if (token >= 0) readUrlInterior(style, token + 4) else null
+        return ImageDeclaration(important, interior)
+    }
+
+    private fun isBlankValue(style: String, start: Int, end: Int): Boolean {
+        var i = start
+        while (i < end) {
+            val comment = commentEnd(style, i, end)
+            if (comment >= 0) {
+                i = comment
+                continue
+            }
+            if (!isCssWhitespace(style[i])) return false
+            i++
+        }
+        return true
+    }
+
+    // True for a well-formed !important, false when absent, null when other tokens follow it.
+    private fun importantFlag(style: String, start: Int, end: Int): Boolean? {
         var quote: Char? = null
         var depth = 0
         var i = start
@@ -220,13 +243,19 @@ object JsoupUtils {
                 i++
                 continue
             }
-            if (depth == 0 && c == '!' && isImportantKeyword(style, i + 1, end)) return true
+            if (depth == 0 && c == '!') {
+                val after = importantKeywordEnd(style, i + 1, end)
+                if (after >= 0) {
+                    if (!isBlankValue(style, after, end)) return null
+                    return true
+                }
+            }
             i++
         }
         return false
     }
 
-    private fun isImportantKeyword(style: String, start: Int, end: Int): Boolean {
+    private fun importantKeywordEnd(style: String, start: Int, end: Int): Int {
         var i = start
         while (i < end) {
             val comment = commentEnd(style, i, end)
@@ -238,9 +267,10 @@ object JsoupUtils {
             i++
         }
         val word = "important"
-        if (i + word.length > end || !style.regionMatches(i, word, 0, word.length, true)) return false
+        if (i + word.length > end || !style.regionMatches(i, word, 0, word.length, true)) return -1
         val after = i + word.length
-        return after >= end || !isIdentChar(style[after])
+        if (after < end && isIdentChar(style[after])) return -1
+        return after
     }
 
     // Index of the first url() outside quotes and CSS comments. -1 when absent.
