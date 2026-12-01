@@ -17,6 +17,7 @@ public class OutputPathsTest {
         root = Files.createDirectory(Files.createTempDirectory("sticker-output-tests-").resolve("working"));
         System.setProperty("user.dir", root.toString());
         System.setProperty("java.awt.headless", "true");
+        Utils.INSTANCE.createDirectory("resized-images");
     }
     private static String title(String text) {
         Document doc = Jsoup.parse("<div class='mdBox03Inner01'><p></p></div>");
@@ -66,7 +67,6 @@ public class OutputPathsTest {
             for (int x = 0; x < width; x++) fixture.setRGB(x, y, 0xffff00ff);
         }
         assertTrue(ImageIO.write(fixture, "png", input.toFile()));
-        Utils.INSTANCE.createDirectory("resized-images");
         Utils.INSTANCE.saveImage(input.toUri().toString(), name, "resized-images");
         BufferedImage output = ImageIO.read(root.resolve("resized-images").resolve(name + ".png").toFile());
         assertNotNull(output);
