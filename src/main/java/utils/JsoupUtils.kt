@@ -385,24 +385,26 @@ object JsoupUtils {
         val element = doc.select("p.mdCMN09Copy")
         val text = element.text()
         val builder = StringBuilder(text)
-        val firstSpace = text.split(" ")[0]
-        var offset: Int
-        when {
+        val firstSpace = text.substringBefore(' ')
+        val copyrightMarker = "Copyright (C)"
+        val offset = when {
             text == LINE_CORP -> return LINE_CORP
-            text.contains("Copyright (C)") -> {
-                offset = builder.indexOf("(C)") + 3
-                builder.insert(offset, NEW_LINE)
-                builder.delete(offset + NEW_LINE.length, offset + NEW_LINE.length + 1)
-            }
-            firstSpace.matches("©\\d{4}".toRegex()) -> {
-                offset = builder.indexOf("©") + firstSpace.length
-                builder.insert(offset, NEW_LINE)
-                builder.delete(offset + NEW_LINE.length, offset + NEW_LINE.length + 1)
-            }
+            text.contains(copyrightMarker) -> text.indexOf(copyrightMarker) + copyrightMarker.length
+            firstSpace.matches("©\\d{4}".toRegex()) -> firstSpace.length
+            else -> -1
         }
-        if (text.contains(RIGHTS)) {
-            offset = builder.indexOf("All")
+        if (offset >= 0 && offset < builder.length) {
+            // Replace an actual separator, never discard a character from the attribution.
+            if (builder[offset] == ' ') builder.deleteCharAt(offset)
             builder.insert(offset, NEW_LINE)
+        }
+        val rightsOffset = builder.indexOf(RIGHTS)
+        if (rightsOffset > 0 && !builder.substring(0, rightsOffset).endsWith(NEW_LINE)) {
+            if (builder[rightsOffset - 1] == ' ') {
+                builder.replace(rightsOffset - 1, rightsOffset, NEW_LINE)
+            } else {
+                builder.insert(rightsOffset, NEW_LINE)
+            }
         }
         return builder.toString()
     }
