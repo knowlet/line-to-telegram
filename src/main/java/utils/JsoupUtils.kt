@@ -400,7 +400,11 @@ object JsoupUtils {
         }
         val rightsOffset = builder.indexOf(RIGHTS)
         if (rightsOffset > 0 && !builder.substring(0, rightsOffset).endsWith(NEW_LINE)) {
-            builder.insert(rightsOffset, NEW_LINE)
+            if (builder[rightsOffset - 1] == ' ') {
+                builder.replace(rightsOffset - 1, rightsOffset, NEW_LINE)
+            } else {
+                builder.insert(rightsOffset, NEW_LINE)
+            }
         }
         return builder.toString()
     }

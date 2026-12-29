@@ -62,6 +62,31 @@ public class OutputPathsTest {
         assertTrue(Files.isDirectory(root.resolve(".cute")));
         assertTrue(Files.isDirectory(root.resolve("%2e%2e%2foutside")));
     }
+    @Test public void captionImagesAreIdenticalForLfAndCrlf() throws Exception {
+        String dirLf = "caption-lf", dirCrlf = "caption-crlf";
+        Utils.INSTANCE.createDirectory(dirLf);
+        Utils.INSTANCE.createDirectory(dirCrlf);
+        // The first two fixtures also straddle the 20/40-character font thresholds
+        // only when CRLF is counted as two characters.
+        String[] captions = {
+            "Copyright (C)\nStudio",
+            "012345678901234567890123456789\n123456789",
+            "©2026\nExample Studio\nAll Rights Reserved",
+            "Short\nLonger second line",
+            "Single line"
+        };
+        for (String caption : captions) {
+            Utils.INSTANCE.writeCaptionImage(caption, dirLf);
+            Utils.INSTANCE.writeCaptionImage(caption.replace("\n", "\r\n"), dirCrlf);
+            BufferedImage lf = ImageIO.read(root.resolve(dirLf).resolve("copyright.png").toFile());
+            BufferedImage crlf = ImageIO.read(root.resolve(dirCrlf).resolve("copyright.png").toFile());
+            assertEquals(512, lf.getWidth());
+            assertEquals(512, lf.getHeight());
+            int[] pixels = lf.getRGB(0, 0, 512, 512, null, 0, 512);
+            assertTrue(java.util.Arrays.stream(pixels).anyMatch(pixel -> (pixel >>> 24) != 0));
+            assertArrayEquals(caption, pixels, crlf.getRGB(0, 0, 512, 512, null, 0, 512));
+        }
+    }
     private static void assertResizedImage(int width, int height, int expectedWidth, int expectedHeight) throws Exception {
         String name = "resize-" + width + "x" + height;
         Path input = root.resolve(name + ".png");

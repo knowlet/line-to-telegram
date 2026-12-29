@@ -12,7 +12,7 @@ public class CaptionTest {
         return JsoupUtils.INSTANCE.getCopyrightCaption(doc);
     }
     @Test public void preservesNormalCopyright() {
-        assertEquals("Copyright (C)" + NL + "Example Studio " + NL + "All Rights Reserved",
+        assertEquals("Copyright (C)" + NL + "Example Studio" + NL + "All Rights Reserved",
                      caption("Copyright (C) Example Studio All Rights Reserved"));
     }
     @Test public void preservesAuthorWithoutSeparator() {
@@ -20,13 +20,15 @@ public class CaptionTest {
     }
     @Test public void preservesUnicodeWithoutSeparator() {
         assertEquals("Copyright (C)" + NL + "作者", caption("Copyright (C)作者"));
+        assertEquals("Copyright (C)" + NL + "😀作者", caption("Copyright (C)😀作者"));
+        assertEquals("Copyright (C)" + NL + "𠮷", caption("Copyright (C)𠮷"));
     }
     @Test public void selectsFullCopyrightMarker() {
         assertEquals("(C) prefix Copyright (C)" + NL + "Example",
                      caption("(C) prefix Copyright (C) Example"));
     }
     @Test public void matchesFullRightsMarker() {
-        assertEquals("Copyright (C)" + NL + "Allison Studio " + NL + "All Rights Reserved",
+        assertEquals("Copyright (C)" + NL + "Allison Studio" + NL + "All Rights Reserved",
                      caption("Copyright (C) Allison Studio All Rights Reserved"));
     }
     @Test public void keepsAdjacentRightsMarkerIntact() {

@@ -30,14 +30,16 @@ object Utils {
 
     fun writeCaptionImage(caption: String, dir: String) {
         val path = outputPaths.file(dir, "copyright.png")
+        // CRLF represents one logical line break, including when sizing the text.
+        val normalizedCaption = caption.replace("\r\n", "\n")
         val fontSize = when {
-            caption.length > 40 -> FONT_SIZE / 4
-            caption.length > 20 -> FONT_SIZE / 2
+            normalizedCaption.length > 40 -> FONT_SIZE / 4
+            normalizedCaption.length > 20 -> FONT_SIZE / 2
             else -> FONT_SIZE
         }
         val font = Font("Roboto", Font.PLAIN, fontSize)
         val fontDimension = Dimension(STICKER_SIZE, STICKER_SIZE)
-        val image = createCaptionImage(caption, font, fontDimension)
+        val image = createCaptionImage(normalizedCaption, font, fontDimension)
         writePng(image, path)
     }
 
